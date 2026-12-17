@@ -62,9 +62,13 @@ def test_web_ui_and_rest_api(audit_http_url: str) -> None:
     assert audit["summary"]["total_events"] >= 30
     assert audit["summary"]["total_cost_usd"] > 0
     assert audit["summary"]["budget_status"] == "exceeded"
+    assert audit["archive"]["total_events"] == audit["summary"]["total_events"]
+    assert len(audit["by_month"]) >= 1
+    assert len(audit["recent_events"]) >= 1
+    assert len(audit["recent_sessions"]) >= 1
 
     rescan = _get_json(f"{audit_http_url}/api/rescan", method="POST")
-    assert rescan["rescanned_events"] == audit["summary"]["total_events"]
+    assert rescan["rescanned_events"] == 0  # already incrementally checkpointed
 
     exp = _get_json(f"{audit_http_url}/api/export?format=markdown&days=30")
     assert "# AI Cost Auditer Report" in str(exp["content"])
@@ -93,6 +97,15 @@ def test_cli_scan_and_sessions_in_demo_mode(
     assert rc3 == 0
     sess_out = capsys.readouterr().out
     assert "ASSISTANT" in sess_out
+
+    export_dir = tmp_path / "archive_out"
+    rc4 = main(["archive", "--demo", "--demo-dir", str(demo_dir), "--export-dir", str(export_dir)])
+    assert rc4 == 0
+    arch_out = capsys.readouterr().out
+    assert "Archived:" in arch_out
+    assert (export_dir / "daily-history.csv").is_file()
+    assert (export_dir / "archive-summary.json").is_file()
+    assert (export_dir / "archive-summary.md").is_file()
 
 
 def test_byok_metering_proxy_json_and_sse(tmp_path: Path) -> None:

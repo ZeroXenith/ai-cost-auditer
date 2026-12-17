@@ -1,16 +1,20 @@
-"""Read-only, zero-ban-risk local session log collectors for AI coding assistants."""
+"""Read-only, zero-ban-risk local session log collectors with incremental sync."""
 
 from __future__ import annotations
 
+import gzip
+import io
 import json
+import shutil
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from .models import UsageEvent
+from .storage import UsageLedger
 
 _WSL_PROJECTS_CACHE: dict[str, list[Path]] = {}
 
@@ -48,13 +52,78 @@ def _extract_project_name(raw_cwd: Any, fallback: str = "default") -> str:
     return name or fallback
 
 
-def _iter_jsonl_objects(path: Path) -> list[tuple[int, dict[str, Any]]]:
-    items: list[tuple[int, dict[str, Any]]] = []
+def _should_skip_file(
+    path: Path,
+    ingested_map: Mapping[str, tuple[int, int]] | None,
+) -> tuple[bool, int, int]:
     try:
-        raw_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        st = path.stat()
     except OSError:
-        return items
-    for idx, line in enumerate(raw_lines):
+        return True, 0, 0
+    if ingested_map is not None:
+        prev = ingested_map.get(str(path))
+        if prev is not None and prev == (st.st_mtime_ns, st.st_size):
+            return True, st.st_mtime_ns, st.st_size
+    return False, st.st_mtime_ns, st.st_size
+
+
+def _read_zst_text(path: Path) -> str:
+    # 1. Python 3.14+ stdlib compression.zstd
+    try:
+        from compression import zstd as std_zstd  # type: ignore[import-not-found]
+
+        return std_zstd.decompress(path.read_bytes()).decode("utf-8", errors="replace")
+    except Exception:
+        pass
+
+    # 2. Optional zstandard package (supports streaming frames cleanly)
+    try:
+        import zstandard  # type: ignore[import-not-found]
+
+        dctx = zstandard.ZstdDecompressor()
+        with path.open("rb") as fh, dctx.stream_reader(fh) as reader:
+            raw = io.BufferedReader(reader).read()
+        return raw.decode("utf-8", errors="replace")
+    except Exception:
+        pass
+
+    # 3. CLI zstd fallback if present on PATH
+    zstd_bin = shutil.which("zstd")
+    if zstd_bin:
+        try:
+            proc = subprocess.run(
+                [zstd_bin, "-dc", str(path)],
+                capture_output=True,
+                timeout=30.0,
+                check=False,
+            )
+            if proc.returncode == 0:
+                return proc.stdout.decode("utf-8", errors="replace")
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    return ""
+
+
+def _read_jsonl_text(path: Path) -> str:
+    name = path.name.lower()
+    try:
+        if name.endswith(".jsonl.gz"):
+            with gzip.open(path, "rt", encoding="utf-8", errors="replace") as fh:
+                return fh.read()
+        if name.endswith(".jsonl.zst"):
+            return _read_zst_text(path)
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _iter_jsonl_objects(path: Path) -> tuple[bool, list[tuple[int, dict[str, Any]]]]:
+    raw_text = _read_jsonl_text(path)
+    if not raw_text and path.name.lower().endswith(".zst"):
+        return False, []
+    items: list[tuple[int, dict[str, Any]]] = []
+    for idx, line in enumerate(raw_text.splitlines()):
         stripped = line.strip()
         if not stripped:
             continue
@@ -64,22 +133,37 @@ def _iter_jsonl_objects(path: Path) -> list[tuple[int, dict[str, Any]]]:
             continue
         if isinstance(parsed, dict):
             items.append((idx, parsed))
-    return items
+    return True, items
 
 
-def collect_codex(home_dir: Path) -> list[UsageEvent]:
-    """Read OpenAI Codex session logs under ``~/.codex/sessions/**/*.jsonl``."""
+def collect_codex(
+    home_dir: Path,
+    ingested_map: Mapping[str, tuple[int, int]] | None = None,
+    processed_files: list[tuple[str, int, int]] | None = None,
+) -> list[UsageEvent]:
+    """Read OpenAI Codex session logs (``.jsonl``, ``.jsonl.zst``, ``.jsonl.gz``)."""
     sessions_root = home_dir / ".codex" / "sessions"
     if not sessions_root.is_dir():
         return []
 
+    candidate_paths: list[Path] = []
+    for pattern in ("*.jsonl", "*.jsonl.zst", "*.jsonl.gz"):
+        candidate_paths.extend(sessions_root.rglob(pattern))
+
     events: list[UsageEvent] = []
-    for path in sorted(sessions_root.rglob("*.jsonl")):
-        rows = _iter_jsonl_objects(path)
+    for path in sorted(set(candidate_paths)):
+        skip, mtime_ns, size = _should_skip_file(path, ingested_map)
+        if skip:
+            continue
+        readable, rows = _iter_jsonl_objects(path)
+        if not readable:
+            continue
+        if processed_files is not None:
+            processed_files.append((str(path), mtime_ns, size))
         if not rows:
             continue
 
-        session_id = path.stem
+        session_id = path.name.split(".")[0]
         current_model = "gpt-5"
         current_project = "codex-workspace"
         has_usage_records = False
@@ -96,6 +180,8 @@ def collect_codex(home_dir: Path) -> list[UsageEvent]:
             if rec_type == "session_meta":
                 if payload.get("session_id"):
                     session_id = str(payload["session_id"])
+                elif payload.get("id"):
+                    session_id = str(payload["id"])
                 if payload.get("cwd"):
                     current_project = _extract_project_name(payload["cwd"], current_project)
                 continue
@@ -126,7 +212,7 @@ def collect_codex(home_dir: Path) -> list[UsageEvent]:
                 if uncached + cached + cache_write + output <= 0:
                     continue
 
-                sid = str(payload.get("session_id") or session_id)
+                sid = str(payload.get("thread_id") or payload.get("session_id") or session_id)
                 file_events.append(
                     UsageEvent(
                         event_id=f"codex:{sid}:{resp_id}",
@@ -150,7 +236,7 @@ def collect_codex(home_dir: Path) -> list[UsageEvent]:
             events.extend(file_events)
             continue
 
-        # Fallback for legacy Codex logs that only emit cumulative token_count events.
+        # Fallback for older/compressed Codex logs that emit cumulative token_count events.
         last_total_seen: int | None = None
         for idx, obj, model_name, proj_name in fallback_rows:
             info = (obj.get("payload") or {}).get("info")
@@ -194,7 +280,11 @@ def collect_codex(home_dir: Path) -> list[UsageEvent]:
     return events
 
 
-def collect_antigravity(home_dir: Path) -> list[UsageEvent]:
+def collect_antigravity(
+    home_dir: Path,
+    ingested_map: Mapping[str, tuple[int, int]] | None = None,
+    processed_files: list[tuple[str, int, int]] | None = None,
+) -> list[UsageEvent]:
     """Read Antigravity brain transcripts under ``~/.gemini/antigravity/brain``."""
     brain_root = home_dir / ".gemini" / "antigravity" / "brain"
     if not brain_root.is_dir():
@@ -202,8 +292,16 @@ def collect_antigravity(home_dir: Path) -> list[UsageEvent]:
 
     events: list[UsageEvent] = []
     for path in sorted(brain_root.glob("*/.system_generated/logs/transcript.jsonl")):
+        skip, mtime_ns, size = _should_skip_file(path, ingested_map)
+        if skip:
+            continue
+        readable, rows = _iter_jsonl_objects(path)
+        if not readable:
+            continue
+        if processed_files is not None:
+            processed_files.append((str(path), mtime_ns, size))
+
         session_id = path.parent.parent.parent.name
-        rows = _iter_jsonl_objects(path)
         for idx, obj in rows:
             if obj.get("type") != "PLANNER_RESPONSE":
                 continue
@@ -283,6 +381,8 @@ def collect_claude_code(
     home_dir: Path,
     distro_roots: Sequence[Path] | None = None,
     allow_wsl_fallback: bool | None = None,
+    ingested_map: Mapping[str, tuple[int, int]] | None = None,
+    processed_files: list[tuple[str, int, int]] | None = None,
 ) -> list[UsageEvent]:
     """Read Claude Code session logs under ``~/.claude/projects/**/*.jsonl`` (+ WSL2)."""
     candidate_dirs: list[Path] = []
@@ -307,7 +407,14 @@ def collect_claude_code(
     events: list[UsageEvent] = []
     for base_dir in candidate_dirs:
         for path in sorted(base_dir.rglob("*.jsonl")):
-            rows = _iter_jsonl_objects(path)
+            skip, mtime_ns, size = _should_skip_file(path, ingested_map)
+            if skip:
+                continue
+            readable, rows = _iter_jsonl_objects(path)
+            if not readable:
+                continue
+            if processed_files is not None:
+                processed_files.append((str(path), mtime_ns, size))
             if not rows:
                 continue
 
@@ -347,7 +454,6 @@ def collect_claude_code(
                     source_file=path.name,
                 )
                 prev = deduped.get(dedup_key)
-                # Claude streams partial assistant chunks with identical requestId; keep final.
                 if prev is None or output >= prev[0]:
                     deduped[dedup_key] = (output, candidate)
 
@@ -359,13 +465,53 @@ def collect_claude_code(
 def collect_all(
     home_dir: str | Path | None = None,
     demo_mode: bool = False,
+    ingested_map: Mapping[str, tuple[int, int]] | None = None,
+    processed_files: list[tuple[str, int, int]] | None = None,
 ) -> list[UsageEvent]:
     """Run all read-only local log collectors without modifying any agent files."""
     resolved_home = Path(home_dir).resolve() if home_dir is not None else Path.home().resolve()
     allow_wsl = not demo_mode and resolved_home == Path.home().resolve()
 
     collected: list[UsageEvent] = []
-    collected.extend(collect_codex(resolved_home))
-    collected.extend(collect_antigravity(resolved_home))
-    collected.extend(collect_claude_code(resolved_home, allow_wsl_fallback=allow_wsl))
+    collected.extend(
+        collect_codex(
+            resolved_home,
+            ingested_map=ingested_map,
+            processed_files=processed_files,
+        )
+    )
+    collected.extend(
+        collect_antigravity(
+            resolved_home,
+            ingested_map=ingested_map,
+            processed_files=processed_files,
+        )
+    )
+    collected.extend(
+        collect_claude_code(
+            resolved_home,
+            allow_wsl_fallback=allow_wsl,
+            ingested_map=ingested_map,
+            processed_files=processed_files,
+        )
+    )
     return collected
+
+
+def sync_ledger(
+    ledger: UsageLedger,
+    home_dir: str | Path | None = None,
+    demo_mode: bool = False,
+) -> int:
+    """Incrementally ingest new/updated log files into permanent SQLite WAL archive."""
+    ingested_map = ledger.get_ingested_map()
+    processed: list[tuple[str, int, int]] = []
+    events = collect_all(
+        home_dir=home_dir,
+        demo_mode=demo_mode,
+        ingested_map=ingested_map,
+        processed_files=processed,
+    )
+    written = ledger.upsert_events(events)
+    ledger.mark_files_ingested(processed)
+    return written

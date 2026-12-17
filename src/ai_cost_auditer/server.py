@@ -14,7 +14,7 @@ from typing import Any
 
 from ._version import __version__
 from .analytics import build_audit_report, format_markdown_report
-from .collectors import collect_all
+from .collectors import sync_ledger
 from .pricing import load_pricing_overrides
 from .storage import UsageLedger
 
@@ -45,8 +45,11 @@ class AuditState:
 
     def rescan(self) -> int:
         with self._lock:
-            events = collect_all(home_dir=self.home_dir, demo_mode=self.demo_mode)
-            return self.ledger.upsert_events(events)
+            return sync_ledger(
+                self.ledger,
+                home_dir=self.home_dir,
+                demo_mode=self.demo_mode,
+            )
 
     def build_payload(
         self,
@@ -55,7 +58,13 @@ class AuditState:
         daily_budget: float | None = None,
     ) -> dict[str, Any]:
         with self._lock:
+            sync_ledger(
+                self.ledger,
+                home_dir=self.home_dir,
+                demo_mode=self.demo_mode,
+            )
             events = self.ledger.query_events(days=days, agent=agent)
+            archive_stats = self.ledger.get_archive_stats()
             overrides = load_pricing_overrides() if not self.demo_mode else {}
         effective_budget = daily_budget if daily_budget is not None else self.default_budget
         report = build_audit_report(
@@ -65,6 +74,7 @@ class AuditState:
         )
         report["version"] = __version__
         report["demo_mode"] = self.demo_mode
+        report["archive"] = archive_stats
         report["filters"] = {
             "days": days,
             "agent": agent or "all",

@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 from pathlib import Path
+
+import zstandard
 
 from ai_cost_auditer.collectors import (
     collect_all,
     collect_antigravity,
     collect_claude_code,
     collect_codex,
+    sync_ledger,
 )
+from ai_cost_auditer.storage import UsageLedger
 
 
 def _write_lines(path: Path, lines: list[str]) -> None:
@@ -255,3 +260,84 @@ def test_claude_code_streaming_dedup_wsl_and_isolation(tmp_path: Path) -> None:
     # collect_all with synthetic home_dir never leaks host machine's real logs
     empty_events = collect_all(home_dir=home, demo_mode=False)
     assert empty_events == []
+
+
+def test_codex_compressed_zst_gz_and_append_only_retention(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    sess_dir = home / ".codex" / "sessions" / "2026" / "11"
+    sess_dir.mkdir(parents=True)
+
+    gz_payload = "\n".join(
+        [
+            json.dumps(
+                {
+                    "timestamp": "2026-11-23T09:00:00Z",
+                    "type": "turn_context",
+                    "payload": {"model": "gpt-5.4", "cwd": "/tmp/alpha"},
+                }
+            ),
+            json.dumps(
+                {
+                    "timestamp": "2026-11-23T09:01:00Z",
+                    "type": "token_usage_record",
+                    "payload": {
+                        "session_id": "gz-1",
+                        "response_id": "r-gz-1",
+                        "usage": {
+                            "input_tokens": 5000,
+                            "cached_input_tokens": 3000,
+                            "output_tokens": 400,
+                        },
+                    },
+                }
+            ),
+        ]
+    )
+    with gzip.open(sess_dir / "rollout-gz.jsonl.gz", "wt", encoding="utf-8") as fh:
+        fh.write(gz_payload + "\n")
+
+    zst_payload = "\n".join(
+        [
+            json.dumps(
+                {
+                    "timestamp": "2026-11-24T10:00:00Z",
+                    "type": "turn_context",
+                    "payload": {"model": "gpt-6.2-sol", "cwd": "/tmp/beta"},
+                }
+            ),
+            json.dumps(
+                {
+                    "timestamp": "2026-11-24T10:01:00Z",
+                    "type": "token_usage_record",
+                    "payload": {
+                        "session_id": "zst-1",
+                        "response_id": "r-zst-1",
+                        "usage": {
+                            "input_tokens": 9000,
+                            "cached_input_tokens": 7000,
+                            "output_tokens": 500,
+                        },
+                    },
+                }
+            ),
+        ]
+    )
+    cctx = zstandard.ZstdCompressor()
+    (sess_dir / "rollout-zst.jsonl.zst").write_bytes(cctx.compress(zst_payload.encode("utf-8")))
+
+    ledger = UsageLedger(tmp_path / "ledger.db")
+    first_count = sync_ledger(ledger, home_dir=home, demo_mode=False)
+    assert first_count == 2
+    assert len(ledger.query_events()) == 2
+
+    # Unchanged files are skipped cleanly
+    second_count = sync_ledger(ledger, home_dir=home, demo_mode=False)
+    assert second_count == 0
+
+    # Deleting source logs MUST NOT remove archived rows from permanent ledger
+    (sess_dir / "rollout-gz.jsonl.gz").unlink()
+    (sess_dir / "rollout-zst.jsonl.zst").unlink()
+    sync_ledger(ledger, home_dir=home, demo_mode=False)
+    retained = ledger.query_events()
+    assert len(retained) == 2
+    assert {ev.project for ev in retained} == {"alpha", "beta"}

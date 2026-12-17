@@ -226,11 +226,7 @@ class _MeteringProxyHandler(BaseHTTPRequestHandler):
                 return
 
             raw_bytes = resp.read()
-            self.send_header("Content-Length", str(len(raw_bytes)))
-            self.end_headers()
-            self.wfile.write(raw_bytes)
             elapsed = (time.perf_counter() - started) * 1000.0
-
             try:
                 parsed = json.loads(raw_bytes.decode("utf-8", errors="replace"))
             except json.JSONDecodeError:
@@ -239,6 +235,10 @@ class _MeteringProxyHandler(BaseHTTPRequestHandler):
                 m, counts = extract_usage_from_payload(parsed)
                 if counts:
                     self._record_usage(m or req_model_hint, counts, elapsed)
+
+            self.send_header("Content-Length", str(len(raw_bytes)))
+            self.end_headers()
+            self.wfile.write(raw_bytes)
 
     def do_GET(self) -> None:
         self._forward("GET")

@@ -5,7 +5,7 @@
 ![Zero Dependencies](https://img.shields.io/badge/dependencies-zero-10b981.svg)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)
 
-**Audit real token consumption, prompt-cache efficiency, and equivalent API spend across Claude Code, OpenAI Codex, and Antigravity — with zero ban risk.**
+**Permanent, multi-year token archiving and real-time cost telemetry across Claude Code, OpenAI Codex, and Antigravity — with zero ban risk.**
 
 ![AI Cost Auditer Dashboard](docs/dashboard-preview.png)
 
@@ -13,19 +13,17 @@
 
 ## Zero-Ban-Risk Security Model
 
-Most developers using **Claude Code**, **OpenAI Codex**, or **Antigravity** on official subscriptions or OAuth logins understandably refuse to route client traffic through MITM proxies or install invasive plugins that could trigger account risk flags.
-
-**AI Cost Auditer** separates official assistants from custom API scripts:
+**AI Cost Auditer** never installs MITM certificates, never modifies client configs, and never intercepts OAuth/subscription traffic:
 
 | Workflow | Audit Method | Ban Risk | Stored Data |
 | :--- | :--- | :--- | :--- |
-| **Claude Code** *(native + Windows WSL2)* | Read-only `~/.claude/projects/**/*.jsonl` parser | **0%** (passive file read) | Token counts, model, project basename, timestamp |
-| **OpenAI Codex** | Read-only `~/.codex/sessions/**/*.jsonl` parser | **0%** (passive file read) | Token counts, model, project basename, timestamp |
-| **Antigravity** | Read-only `~/.gemini/antigravity/brain/*/transcript.jsonl` | **0%** (passive file read) | Token counts, model, session UUID, timestamp |
+| **Claude Code** *(native + Windows WSL2)* | Read-only `~/.claude/projects/**/*.jsonl` | **0%** (passive read) | Token counts, model, project basename, timestamp |
+| **OpenAI Codex** *(live + compressed archives)* | Read-only `~/.codex/sessions/**/*.jsonl` + `.jsonl.zst` / `.jsonl.gz` | **0%** (passive read) | Token counts, model, project basename, timestamp |
+| **Antigravity** | Read-only `~/.gemini/antigravity/brain/*/transcript.jsonl` | **0%** (passive read) | Token counts, model, session UUID, timestamp |
 | **Custom BYOK Scripts** *(optional)* | Transparent local proxy (`ai-audit proxy`) | Safe for `OPENAI_BASE_URL` / `ANTHROPIC_BASE_URL` | Token counts, model, latency ms *(never keys/prompts)* |
 
-- **No MITM certificates**, **no monkey-patching**, **no outbound telemetry**.
-- **Privacy by design**: Prompt text, source code, and API credentials are never parsed into the SQLite WAL ledger (`~/.ai-cost-auditer/ledger.db`) or exported reports.
+- **Append-Only Permanent Ledger**: Incremental `(mtime_ns, file_size)` file checkpointing ingests new logs in milliseconds and **never deletes historical rows** even after clients rotate or prune old logs — built to retain **1–5+ years** of usage history.
+- **Privacy by design**: Prompt text, source code, and API credentials are never written to the SQLite WAL ledger (`AI_COST_AUDITER_DB` or `~/.ai-cost-auditer/ledger.db`) or exported archives.
 
 ---
 
@@ -33,61 +31,59 @@ Most developers using **Claude Code**, **OpenAI Codex**, or **Antigravity** on o
 
 ```mermaid
 flowchart LR
-    CC["Claude Code Logs (Windows & WSL2)"] --> COL["Passive Read-Only Collectors"]
-    CX["OpenAI Codex Rollout Logs"] --> COL
+    CC["Claude Code Logs (Windows & WSL2)"] --> COL["Incremental Collectors (.jsonl / .zst / .gz)"]
+    CX["OpenAI Codex Sessions & Zstd Archives"] --> COL
     AG["Antigravity Brain Transcripts"] --> COL
     BYOK["Custom Script (BYOK)"] --> PRX["Optional Metering Proxy"]
-    COL --> WAL["SQLite WAL Ledger (Idempotent Upsert)"]
+    COL --> WAL["Append-Only SQLite WAL Ledger (1-5+ Yr)"]
     PRX --> WAL
-    WAL --> ENG["Pricing & Cache-Savings Engine"]
-    ENG --> CLI["CLI (scan / sessions)"]
-    ENG --> UI["Offline Dashboard (SVG + REST API)"]
+    WAL --> ENG["2026 Pricing & Long-Context Tier Engine"]
+    ENG --> CLI["CLI (scan / archive / sessions)"]
+    ENG --> UI["Offline Dashboard (Day/Month + Recent Calls)"]
 ```
 
 ---
 
 ## 2-Second Tryout (`--demo` Sandbox)
 
-Explore the full telemetry dashboard safely using synthetic 14-day multi-agent data (never touches your real local files):
+Explore the full multi-year telemetry dashboard safely (never touches your real local files):
 
 ```bash
-pip install -e .
+pip install -e ".[zstd]"
 ai-audit ui --demo
 ```
 
-Or audit your real machine immediately in read-only mode:
+Or archive and inspect your real machine in read-only mode:
 
 ```bash
-# Scan all local logs across Claude Code (including WSL2), Codex & Antigravity
+# Permanently archive earliest recoverable logs + export CSV/JSON/Markdown
+ai-audit archive --export-dir ./my-ai-archive
+
+# Scan full multi-year ledger across Claude Code (incl. WSL2), Codex & Antigravity
 ai-audit scan --days 0
 
-# View the top 15 most expensive sessions
-ai-audit sessions --days 30 --limit 15
-
-# Launch the bilingual (EN / 中文) local web dashboard
+# Launch the bilingual (EN / 中文) local web dashboard (auto-rescans on load)
 ai-audit ui --budget 5.00
 ```
 
+*(Set `AI_COST_AUDITER_DB=D:\AI工作区\ai-cost-auditer\ledger.db` to store your permanent ledger outside `C:`.)*
+
 ---
 
-## Accurate Token & Cache Accounting Details
+## What's Inside v0.2.0
 
-Different agent platforms emit token metrics with subtle semantic differences that cause naive scripts to over-count costs:
-
-1. **OpenAI Codex (`token_usage_record` & legacy `token_count`)**:
-   - Deduplicates by `response_id` so cumulative `event_msg/token_count` mirror rows never double-count.
-   - Computes `uncached_input = max(0, input_tokens - cached_input_tokens)` because OpenAI reports `cached_input_tokens` as a subset of `input_tokens`.
-2. **Claude Code (`assistant` streaming chunks + Windows WSL2)**:
-   - Deduplicates partial streaming updates sharing the same `requestId` / `message.id` (retaining only the final `output_tokens`).
-   - Automatically checks WSL2 distributions (`\\wsl.localhost\<distro>\home\*\.claude\projects`) when running live scans on Windows.
-3. **Antigravity (`PLANNER_RESPONSE`)**:
-   - Treats `input_tokens` and `cache_read_tokens` as disjoint counters and tracks prompt-cache hit savings accurately.
+1. **Compressed Historical Recovery (`.jsonl.zst` & `.jsonl.gz`)**:
+   - Recovers older OpenAI Codex sessions compressed to `.jsonl.zst` alongside live `.jsonl` files (install `pip install -e ".[zstd]"` on Python < 3.14).
+2. **2026 Official Pricing & Long-Context Tier Cliffs**:
+   - **Claude 5.5** (`Opus 5.5`, `Sonnet 5.5`, `Haiku 5.5 >100K`), **OpenAI GPT-5/6** (`>272K` input cliff), **Gemini Pro/4** (`$0.125` 90%-off cache read, `>200K` tier cliff), plus transparent per-model rate labels right on the dashboard.
+3. **Multi-Year Windows & Live Activity**:
+   - **`7D / 30D / 90D / 1Y / 3Y / All`** windows, **`By Day / By Month`** trend charts, **Permanent WAL Ledger** retention bar, and **`Recent Calls` / `Recent Sessions` / `Top Expensive`** tabs formatted in local time.
 
 ---
 
 ## Optional BYOK Metering Proxy
 
-For your own Python/Node scripts using pay-as-you-go API keys (`OPENAI_BASE_URL` / `ANTHROPIC_BASE_URL`), run the zero-dependency forward proxy to meter both **non-streaming JSON** and **SSE streaming (`text/event-stream`)** usage + latency:
+For custom scripts using pay-as-you-go API keys (`OPENAI_BASE_URL` / `ANTHROPIC_BASE_URL`):
 
 ```bash
 ai-audit proxy --port 8787 --upstream https://api.openai.com --project my-agent-app
@@ -97,7 +93,7 @@ ai-audit proxy --port 8787 --upstream https://api.openai.com --project my-agent-
 
 ## Custom Model Pricing
 
-Override built-in USD-per-1M-token rates anytime by creating `~/.ai-cost-auditer/pricing.json`:
+Override built-in USD-per-1M-token rates anytime via `~/.ai-cost-auditer/pricing.json`:
 
 ```json
 {
@@ -115,7 +111,7 @@ Override built-in USD-per-1M-token rates anytime by creating `~/.ai-cost-auditer
 ## Development
 
 ```bash
-pip install -e ".[dev]"
+pip install -e ".[dev,zstd]"
 ruff check src tests
 pytest -v
 ```

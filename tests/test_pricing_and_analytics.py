@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ai_cost_auditer.analytics import build_audit_report, format_markdown_report
+from ai_cost_auditer.analytics import build_audit_report, export_daily_csv, format_markdown_report
 from ai_cost_auditer.models import ModelPricing, UsageEvent
 from ai_cost_auditer.pricing import calculate_cost, resolve_pricing
 from ai_cost_auditer.storage import UsageLedger
@@ -174,3 +174,40 @@ def test_2026_pricing_tiers_and_long_context_cliffs() -> None:
     )
     assert round(calculate_cost(h_short).total_cost, 6) == 0.01
     assert round(calculate_cost(h_long).total_cost, 6) == 0.0355
+
+
+def test_multi_year_monthly_recent_and_csv_export() -> None:
+    events = [
+        UsageEvent(
+            event_id="m1",
+            agent="codex",
+            session_id="s-old",
+            project="proj-a",
+            model="gpt-5.4",
+            timestamp="2025-11-15T10:00:00Z",
+            uncached_input_tokens=10_000,
+            cache_read_tokens=20_000,
+            cache_write_tokens=0,
+            output_tokens=1_000,
+        ),
+        UsageEvent(
+            event_id="m2",
+            agent="antigravity",
+            session_id="s-new",
+            project="proj-b",
+            model="gemini-4-neon-high",
+            timestamp="2026-12-17T14:00:00Z",
+            uncached_input_tokens=10_000,
+            cache_read_tokens=50_000,
+            cache_write_tokens=0,
+            output_tokens=2_000,
+        ),
+    ]
+    rep = build_audit_report(events)
+    assert [m["month"] for m in rep["by_month"]] == ["2025-11", "2026-12"]
+    assert rep["recent_events"][0]["timestamp"] == "2026-12-17T14:00:00Z"
+    assert rep["recent_sessions"][0]["session_id"] == "s-new"
+    csv_text = export_daily_csv(rep)
+    assert "date,events,tokens,cost_usd,cache_savings_usd" in csv_text
+    assert "2025-11-15" in csv_text
+    assert "2026-12-17" in csv_text

@@ -4,14 +4,20 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
 from ._version import __version__
-from .analytics import build_audit_report, format_markdown_report, format_table_report
-from .collectors import collect_all
+from .analytics import (
+    build_audit_report,
+    export_daily_csv,
+    format_markdown_report,
+    format_table_report,
+)
+from .collectors import sync_ledger
 from .demo import create_demo_home
 from .pricing import load_pricing_overrides
 from .proxy import create_metering_proxy
@@ -33,11 +39,13 @@ def resolve_environment(
         return d_home, ledger_path, True
 
     resolved_home = Path(home_dir).resolve() if home_dir else Path.home().resolve()
-    ledger_path = (
-        Path(db_path).resolve()
-        if db_path
-        else (resolved_home / ".ai-cost-auditer" / "ledger.db")
-    )
+    env_db = os.environ.get("AI_COST_AUDITER_DB", "").strip()
+    if db_path:
+        ledger_path = Path(db_path).resolve()
+    elif env_db:
+        ledger_path = Path(env_db).resolve()
+    else:
+        ledger_path = resolved_home / ".ai-cost-auditer" / "ledger.db"
     return resolved_home, ledger_path, False
 
 
@@ -65,6 +73,14 @@ def build_parser() -> argparse.ArgumentParser:
     scan_p.add_argument("--budget", type=float, default=None, help="Daily USD budget threshold.")
     scan_p.add_argument("--format", choices=("table", "json", "markdown"), default="table")
     scan_p.add_argument("-o", "--output", default=None, help="Write report to file.")
+
+    arch_p = sub.add_parser(
+        "archive",
+        help="Archive all history into permanent WAL ledger & optional export directory.",
+    )
+    _add_common(arch_p)
+    arch_p.add_argument("--days", type=int, default=0, help="Summary window (0 = all time).")
+    arch_p.add_argument("--export-dir", default=None, help="Write CSV/JSON/Markdown archive.")
 
     sess_p = sub.add_parser("sessions", help="List most expensive audited sessions.")
     _add_common(sess_p)
@@ -141,9 +157,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 srv.server_close()
             return 0
 
-        events = collect_all(home_dir=home, demo_mode=is_demo)
         ledger = UsageLedger(db_path)
-        ledger.upsert_events(events)
+        new_or_updated = sync_ledger(ledger, home_dir=home, demo_mode=is_demo)
 
         days = None if args.days <= 0 else args.days
         agent_filter = None if getattr(args, "agent", "all") == "all" else args.agent
@@ -154,6 +169,35 @@ def main(argv: Sequence[str] | None = None) -> int:
             daily_budget=getattr(args, "budget", None),
             pricing_overrides=overrides,
         )
+
+        if args.command == "archive":
+            stats = ledger.get_archive_stats()
+            report["archive"] = stats
+            earliest = (stats["earliest_timestamp"] or "-")[:10]
+            latest = (stats["latest_timestamp"] or "-")[:10]
+            s = report["summary"]
+            print(
+                f"Archived: {stats['total_events']} events across {stats['archived_days']} days "
+                f"({earliest} -> {latest}) | newly ingested={new_or_updated} | "
+                f"tokens={s['total_tokens']:,} | equiv=${s['total_cost_usd']:.4f} | "
+                f"db={stats['db_path']}"
+            )
+            if args.export_dir:
+                out_dir = Path(args.export_dir).resolve()
+                out_dir.mkdir(parents=True, exist_ok=True)
+                (out_dir / "daily-history.csv").write_text(
+                    export_daily_csv(report), encoding="utf-8"
+                )
+                (out_dir / "archive-summary.json").write_text(
+                    json.dumps(report, indent=2, ensure_ascii=False) + "\n",
+                    encoding="utf-8",
+                )
+                (out_dir / "archive-summary.md").write_text(
+                    format_markdown_report(report) + "\n",
+                    encoding="utf-8",
+                )
+                print(f"Exported CSV/JSON/Markdown archive to {out_dir}")
+            return 0
 
         if args.command == "scan":
             if args.format == "json":

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AI Cost Auditer — Local Non-Invasive Token &amp; Cost Telemetry</title>
+  <title>AI Cost Auditer — Permanent Token Archive &amp; Telemetry</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -14,11 +14,11 @@
         <div>
           <div class="brand-title" translate="no">
             <span>AI Cost Auditer</span>
-            <span id="version-pill" class="pill pill-version">v0.1.0</span>
+            <span id="version-pill" class="pill pill-version">v0.2.0</span>
             <span id="mode-pill" class="pill pill-demo">LOADING</span>
             <span class="pill pill-safe" data-i18n="safe_badge">Read-Only Logs · 0% Ban Risk</span>
           </div>
-          <div class="brand-sub" data-i18n="subtitle">Non-invasive token, cache savings &amp; cost audit across Claude Code, Codex &amp; Antigravity</div>
+          <div class="brand-sub" data-i18n="subtitle">Permanent multi-year token ledger, cache savings &amp; live telemetry across Claude Code, Codex &amp; Antigravity</div>
         </div>
       </div>
       <div class="topbar-actions">
@@ -34,6 +34,9 @@
         <div class="seg-group" id="days-group">
           <button class="seg" data-days="7">7D</button>
           <button class="seg active" data-days="30">30D</button>
+          <button class="seg" data-days="90">90D</button>
+          <button class="seg" data-days="365">1Y</button>
+          <button class="seg" data-days="1095">3Y</button>
           <button class="seg" data-days="all" data-i18n="all_time">All</button>
         </div>
       </div>
@@ -53,6 +56,14 @@
           <input id="budget-input" type="number" step="0.5" min="0" class="input input-sm" placeholder="e.g. 5.00" />
         </label>
       </div>
+    </section>
+
+    <section id="archive-strip" class="archive-strip">
+      <div class="archive-left">
+        <span class="pill pill-archive" data-i18n="archive_badge">Permanent WAL Ledger</span>
+        <span id="archive-summary-text" class="muted">-</span>
+      </div>
+      <span id="archive-db-path" class="mono muted" translate="no"></span>
     </section>
 
     <div id="budget-banner" class="alert-banner hidden"></div>
@@ -83,10 +94,16 @@
     <section class="panel">
       <div class="panel-header compact">
         <div>
-          <h2 data-i18n="chart_title">Daily Token &amp; Equivalent Spend Trend</h2>
-          <p class="muted" data-i18n="chart_desc">Passive historical trace reconstruction with zero interception or modified client configs.</p>
+          <h2 data-i18n="chart_title">Token &amp; Equivalent Spend Trend</h2>
+          <p class="muted" data-i18n="chart_desc">Incrementally archived from earliest available logs — old rows are retained forever even if clients prune logs.</p>
         </div>
-        <div id="chart-hover-readout" class="mono-pill muted" translate="no"></div>
+        <div class="toolbar">
+          <div id="chart-hover-readout" class="mono-pill muted" translate="no"></div>
+          <div class="seg-group" id="granularity-group">
+            <button class="seg active" data-granularity="day" data-i18n="gran_day">By Day</button>
+            <button class="seg" data-granularity="month" data-i18n="gran_month">By Month</button>
+          </div>
+        </div>
       </div>
       <div id="daily-chart" class="chart-wrap"></div>
     </section>
@@ -109,25 +126,19 @@
     <section class="panel">
       <div class="panel-header compact">
         <div>
-          <h2 data-i18n="sessions_title">Top Expensive Sessions</h2>
-          <p class="muted" data-i18n="sessions_desc">Spot runaway context loops and evaluate prompt cache efficiency per conversation.</p>
+          <h2 data-i18n="activity_title">Activity &amp; Session Ledger</h2>
+          <p class="muted" data-i18n="activity_desc">Inspect live recent calls, newest sessions, or highest-burn conversations in local time.</p>
+        </div>
+        <div class="seg-group" id="activity-tab-group">
+          <button class="seg active" data-activity="recent_events" data-i18n="act_recent_calls">Recent Calls</button>
+          <button class="seg" data-activity="recent_sessions" data-i18n="act_recent_sessions">Recent Sessions</button>
+          <button class="seg" data-activity="top_sessions" data-i18n="act_top_sessions">Top Expensive</button>
         </div>
       </div>
       <div class="table-wrap">
         <table class="data-table">
-          <thead>
-            <tr>
-              <th data-i18n="col_assistant">Assistant</th>
-              <th data-i18n="col_project">Project</th>
-              <th data-i18n="col_model">Primary Model</th>
-              <th data-i18n="col_calls">Calls</th>
-              <th data-i18n="col_tokens">Total Tokens</th>
-              <th data-i18n="col_cache">Cache Hit</th>
-              <th data-i18n="col_cost">Equiv Cost</th>
-              <th data-i18n="col_last">Last Active (UTC)</th>
-            </tr>
-          </thead>
-          <tbody id="sessions-tbody"></tbody>
+          <thead id="activity-thead"></thead>
+          <tbody id="activity-tbody"></tbody>
         </table>
       </div>
     </section>
