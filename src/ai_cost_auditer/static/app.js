@@ -269,6 +269,14 @@ function renderBreakdowns(rep) {
     modelWrap.innerHTML = rep.by_model
       .slice(0, 6)
       .map((md) => {
+        const pr = md.pricing;
+        const tierNote =
+          pr && pr.long_context_threshold
+            ? ` (>${Math.round(pr.long_context_threshold / 1000)}K${zh ? "阶梯" : " tier"})`
+            : "";
+        const rateLine = pr
+          ? `<div class="bar-meta" style="margin-top:3px;opacity:0.85;" translate="no"><span>${zh ? "单价" : "Rate"}: In $${pr.input_per_m} · Cache $${pr.cache_read_per_m} · Out $${pr.output_per_m} / 1M${escapeHtml(tierNote)}</span></div>`
+          : "";
         return `<div class="bar-row">
           <div class="bar-top">
             <span class="bar-name mono" translate="no">${escapeHtml(md.model)} <span class="muted">(${md.share_pct}%)</span></span>
@@ -279,6 +287,7 @@ function renderBreakdowns(rep) {
             <span>${md.events} ${zh ? "次" : "calls"} · ${zh ? "均" : "avg"} ${fmtTokens(md.avg_tokens_per_call)}/call</span>
             <span>${zh ? "总" : "total"} ${fmtTokens(md.total_tokens)} · ${zh ? "缓存" : "cache"} ${md.cache_hit_rate_pct}%</span>
           </div>
+          ${rateLine}
         </div>`;
       })
       .join("");

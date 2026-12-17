@@ -90,3 +90,87 @@ def test_wal_ledger_idempotent_upsert_budget_and_markdown_privacy(tmp_path: Path
     assert "# AI Cost Auditer Report" in md
     assert "billing-svc" in md
     assert "claude-opus-4-6" in md
+    assert rep["by_model"][0]["pricing"]["input_per_m"] == 15.0
+
+
+def test_2026_pricing_tiers_and_long_context_cliffs() -> None:
+    assert resolve_pricing("claude-opus-5-5-medium").input_per_m == 4.0
+    assert resolve_pricing("claude-sonnet-5-5-high").output_per_m == 10.0
+    assert resolve_pricing("gpt-6.2-sol").cache_read_per_m == 0.125
+    assert resolve_pricing("gemini-4-neon-high").cache_read_per_m == 0.125
+
+    # Gemini Pro <=200K vs >200K tier cliff
+    gem_short = UsageEvent(
+        event_id="g1",
+        agent="antigravity",
+        session_id="s",
+        project="p",
+        model="gemini-4-neon-high",
+        timestamp="2026-12-17T10:00:00Z",
+        uncached_input_tokens=50_000,
+        cache_read_tokens=100_000,
+        cache_write_tokens=0,
+        output_tokens=10_000,
+    )
+    gem_long = UsageEvent(
+        event_id="g2",
+        agent="antigravity",
+        session_id="s",
+        project="p",
+        model="gemini-4-neon-high",
+        timestamp="2026-12-17T10:01:00Z",
+        uncached_input_tokens=50_000,
+        cache_read_tokens=200_000,  # total_input = 250K > 200K
+        cache_write_tokens=0,
+        output_tokens=10_000,
+    )
+    c_short = calculate_cost(gem_short)
+    c_long = calculate_cost(gem_long)
+    # Short: 0.05*1.25 + 0.1*0.125 + 0.01*10 = 0.0625 + 0.0125 + 0.10 = 0.175
+    assert round(c_short.total_cost, 6) == 0.175
+    # Long: 0.05*2.50 + 0.2*0.25 + 0.01*15 = 0.125 + 0.05 + 0.15 = 0.325
+    assert round(c_long.total_cost, 6) == 0.325
+
+    # GPT-5/6 <=272K vs >272K tier cliff
+    gpt_long = UsageEvent(
+        event_id="o1",
+        agent="codex",
+        session_id="s",
+        project="p",
+        model="gpt-6.2-sol",
+        timestamp="2026-12-17T10:02:00Z",
+        uncached_input_tokens=100_000,
+        cache_read_tokens=200_000,  # total_input = 300K > 272K
+        cache_write_tokens=0,
+        output_tokens=10_000,
+    )
+    # Long: 0.1*2.50 + 0.2*0.25 + 0.01*10 = 0.25 + 0.05 + 0.10 = 0.40
+    assert round(calculate_cost(gpt_long).total_cost, 6) == 0.40
+
+    # Haiku 5.5 <=100K vs >100K tier cliff
+    h_short = UsageEvent(
+        event_id="h1",
+        agent="claude-code",
+        session_id="s",
+        project="p",
+        model="claude-haiku-5-5",
+        timestamp="2026-12-17T10:03:00Z",
+        uncached_input_tokens=50_000,
+        cache_read_tokens=0,
+        cache_write_tokens=0,
+        output_tokens=10_000,
+    )
+    h_long = UsageEvent(
+        event_id="h2",
+        agent="claude-code",
+        session_id="s",
+        project="p",
+        model="claude-haiku-5-5",
+        timestamp="2026-12-17T10:04:00Z",
+        uncached_input_tokens=20_000,
+        cache_read_tokens=100_000,  # total_input = 120K > 100K
+        cache_write_tokens=0,
+        output_tokens=10_000,
+    )
+    assert round(calculate_cost(h_short).total_cost, 6) == 0.01
+    assert round(calculate_cost(h_long).total_cost, 6) == 0.0355

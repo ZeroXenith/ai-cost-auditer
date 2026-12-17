@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from .models import ModelPricing, UsageEvent
-from .pricing import calculate_cost
+from .pricing import calculate_cost, resolve_pricing
 
 AGENT_LABELS: dict[str, str] = {
     "claude-code": "Claude Code",
@@ -194,6 +194,7 @@ def build_audit_report(
 
     by_model: list[dict[str, Any]] = []
     for md in model_acc.values():
+        mp = resolve_pricing(md["model"], overrides=pricing_overrides)
         by_model.append(
             {
                 "model": md["model"],
@@ -206,6 +207,12 @@ def build_audit_report(
                 "cost_usd": _round_usd(md["cost_usd"]),
                 "cache_savings_usd": _round_usd(md["cache_savings_usd"]),
                 "share_pct": round((md["cost_usd"] / total_cost) * 100.0, 1) if total_cost else 0.0,
+                "pricing": {
+                    "input_per_m": mp.input_per_m,
+                    "cache_read_per_m": mp.cache_read_per_m,
+                    "output_per_m": mp.output_per_m,
+                    "long_context_threshold": mp.long_context_threshold,
+                },
             }
         )
     by_model.sort(key=lambda item: item["cost_usd"], reverse=True)

@@ -34,12 +34,17 @@ class UsageEvent:
 
 @dataclass(frozen=True)
 class ModelPricing:
-    """USD per 1M tokens pricing schedule for a model."""
+    """USD per 1M tokens pricing schedule for a model (with optional long-context tier)."""
 
     input_per_m: float
     cache_read_per_m: float
     cache_write_per_m: float
     output_per_m: float
+    long_context_threshold: int | None = None
+    long_input_per_m: float | None = None
+    long_cache_read_per_m: float | None = None
+    long_cache_write_per_m: float | None = None
+    long_output_per_m: float | None = None
 
 
 @dataclass(frozen=True)

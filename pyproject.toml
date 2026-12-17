@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ai-cost-auditer"
-version = "0.1.0"
+version = "0.1.1"
 description = "Zero-dependency, zero-ban-risk local AI token & cost auditor for Claude Code, OpenAI Codex, Antigravity, and BYOK APIs."
 readme = "README.md"
 requires-python = ">=3.11"

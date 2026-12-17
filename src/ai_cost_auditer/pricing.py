@@ -1,4 +1,4 @@
-"""Model pricing catalog, override loader, and prompt-cache savings calculator."""
+"""Model pricing catalog (2026 rates), long-context tiers, and cache-savings math."""
 
 from __future__ import annotations
 
@@ -10,8 +10,24 @@ from pathlib import Path
 from .models import CostBreakdown, ModelPricing, UsageEvent
 
 # Ordered from most specific tier qualifiers to general family prefixes so cheaper
-# variants (mini / flash / haiku) never match their flagship parent tier.
+# variants (mini / flash / haiku) and newer 5.5 tiers never match legacy fallback tiers.
 _CURATED_PRICING_RULES: tuple[tuple[str, ModelPricing], ...] = (
+    ("claude-opus-5", ModelPricing(4.0, 0.20, 5.0, 20.0)),
+    ("claude-sonnet-5", ModelPricing(2.0, 0.10, 2.5, 10.0)),
+    (
+        "claude-haiku-5",
+        ModelPricing(
+            0.10,
+            0.001,
+            0.125,
+            0.50,
+            long_context_threshold=100_000,
+            long_input_per_m=0.50,
+            long_cache_read_per_m=0.005,
+            long_cache_write_per_m=0.625,
+            long_output_per_m=2.50,
+        ),
+    ),
     ("claude-opus-4", ModelPricing(15.0, 1.5, 18.75, 75.0)),
     ("claude-3-opus", ModelPricing(15.0, 1.5, 18.75, 75.0)),
     ("opus", ModelPricing(15.0, 1.5, 18.75, 75.0)),
@@ -31,8 +47,34 @@ _CURATED_PRICING_RULES: tuple[tuple[str, ModelPricing], ...] = (
     ("o4-mini", ModelPricing(1.1, 0.275, 1.1, 4.4)),
     ("o3-mini", ModelPricing(1.1, 0.275, 1.1, 4.4)),
     ("mini", ModelPricing(0.4, 0.1, 0.4, 1.6)),
-    ("gpt-6", ModelPricing(2.5, 0.25, 2.5, 10.0)),
-    ("gpt-5", ModelPricing(2.5, 0.25, 2.5, 10.0)),
+    (
+        "gpt-6",
+        ModelPricing(
+            1.25,
+            0.125,
+            1.25,
+            10.0,
+            long_context_threshold=272_000,
+            long_input_per_m=2.50,
+            long_cache_read_per_m=0.25,
+            long_cache_write_per_m=2.50,
+            long_output_per_m=10.0,
+        ),
+    ),
+    (
+        "gpt-5",
+        ModelPricing(
+            1.25,
+            0.125,
+            1.25,
+            10.0,
+            long_context_threshold=272_000,
+            long_input_per_m=2.50,
+            long_cache_read_per_m=0.25,
+            long_cache_write_per_m=2.50,
+            long_output_per_m=10.0,
+        ),
+    ),
     ("gpt-4o", ModelPricing(2.5, 0.25, 2.5, 10.0)),
     ("gpt-4.1", ModelPricing(2.0, 0.5, 2.0, 8.0)),
     ("o3", ModelPricing(2.0, 0.5, 2.0, 8.0)),
@@ -40,14 +82,83 @@ _CURATED_PRICING_RULES: tuple[tuple[str, ModelPricing], ...] = (
     ("gemini-2.5-flash", ModelPricing(0.15, 0.0375, 0.15, 0.6)),
     ("gemini-2.0-flash", ModelPricing(0.10, 0.025, 0.10, 0.4)),
     ("flash", ModelPricing(0.15, 0.0375, 0.15, 0.6)),
-    ("gemini-4", ModelPricing(1.25, 0.31, 1.25, 10.0)),
-    ("gemini-3", ModelPricing(1.25, 0.31, 1.25, 10.0)),
-    ("gemini-2.5-pro", ModelPricing(1.25, 0.31, 1.25, 10.0)),
-    ("gemini-pro", ModelPricing(1.25, 0.31, 1.25, 10.0)),
-    ("gemini", ModelPricing(1.25, 0.31, 1.25, 10.0)),
+    (
+        "gemini-4",
+        ModelPricing(
+            1.25,
+            0.125,
+            1.25,
+            10.0,
+            long_context_threshold=200_000,
+            long_input_per_m=2.50,
+            long_cache_read_per_m=0.25,
+            long_cache_write_per_m=2.50,
+            long_output_per_m=15.0,
+        ),
+    ),
+    (
+        "gemini-3",
+        ModelPricing(
+            1.25,
+            0.125,
+            1.25,
+            10.0,
+            long_context_threshold=200_000,
+            long_input_per_m=2.50,
+            long_cache_read_per_m=0.25,
+            long_cache_write_per_m=2.50,
+            long_output_per_m=15.0,
+        ),
+    ),
+    (
+        "gemini-2.5-pro",
+        ModelPricing(
+            1.25,
+            0.125,
+            1.25,
+            10.0,
+            long_context_threshold=200_000,
+            long_input_per_m=2.50,
+            long_cache_read_per_m=0.25,
+            long_cache_write_per_m=2.50,
+            long_output_per_m=15.0,
+        ),
+    ),
+    (
+        "gemini-pro",
+        ModelPricing(
+            1.25,
+            0.125,
+            1.25,
+            10.0,
+            long_context_threshold=200_000,
+            long_input_per_m=2.50,
+            long_cache_read_per_m=0.25,
+            long_cache_write_per_m=2.50,
+            long_output_per_m=15.0,
+        ),
+    ),
+    (
+        "gemini",
+        ModelPricing(
+            1.25,
+            0.125,
+            1.25,
+            10.0,
+            long_context_threshold=200_000,
+            long_input_per_m=2.50,
+            long_cache_read_per_m=0.25,
+            long_cache_write_per_m=2.50,
+            long_output_per_m=15.0,
+        ),
+    ),
 )
 
 DEFAULT_PRICING = ModelPricing(2.0, 0.25, 2.0, 8.0)
+
+
+def _opt_float(val: object) -> float | None:
+    return float(val) if val is not None else None
 
 
 def load_pricing_overrides(config_dir: Path | None = None) -> dict[str, ModelPricing]:
@@ -67,11 +178,17 @@ def load_pricing_overrides(config_dir: Path | None = None) -> dict[str, ModelPri
         if not isinstance(vals, dict):
             continue
         try:
+            thresh_raw = vals.get("long_context_threshold")
             overrides[str(model_key).strip().lower()] = ModelPricing(
                 input_per_m=float(vals["input_per_m"]),
                 cache_read_per_m=float(vals.get("cache_read_per_m", vals["input_per_m"])),
                 cache_write_per_m=float(vals.get("cache_write_per_m", vals["input_per_m"])),
                 output_per_m=float(vals["output_per_m"]),
+                long_context_threshold=int(thresh_raw) if thresh_raw is not None else None,
+                long_input_per_m=_opt_float(vals.get("long_input_per_m")),
+                long_cache_read_per_m=_opt_float(vals.get("long_cache_read_per_m")),
+                long_cache_write_per_m=_opt_float(vals.get("long_cache_write_per_m")),
+                long_output_per_m=_opt_float(vals.get("long_output_per_m")),
             )
         except (KeyError, TypeError, ValueError):
             continue
@@ -118,12 +235,31 @@ def calculate_cost(
 ) -> CostBreakdown:
     """Compute itemized API cost and cache savings (in USD) for one ``UsageEvent``."""
     p = resolve_pricing(event.model, overrides=overrides)
-    in_cost = (event.uncached_input_tokens * p.input_per_m) / 1_000_000.0
-    cache_read_cost = (event.cache_read_tokens * p.cache_read_per_m) / 1_000_000.0
-    cache_write_cost = (event.cache_write_tokens * p.cache_write_per_m) / 1_000_000.0
-    out_cost = (event.output_tokens * p.output_per_m) / 1_000_000.0
+    use_long = (
+        p.long_context_threshold is not None
+        and event.total_input_tokens > p.long_context_threshold
+    )
+    in_rate = p.long_input_per_m if (use_long and p.long_input_per_m is not None) else p.input_per_m
+    cr_rate = (
+        p.long_cache_read_per_m
+        if (use_long and p.long_cache_read_per_m is not None)
+        else p.cache_read_per_m
+    )
+    cw_rate = (
+        p.long_cache_write_per_m
+        if (use_long and p.long_cache_write_per_m is not None)
+        else p.cache_write_per_m
+    )
+    out_rate = (
+        p.long_output_per_m if (use_long and p.long_output_per_m is not None) else p.output_per_m
+    )
+
+    in_cost = (event.uncached_input_tokens * in_rate) / 1_000_000.0
+    cache_read_cost = (event.cache_read_tokens * cr_rate) / 1_000_000.0
+    cache_write_cost = (event.cache_write_tokens * cw_rate) / 1_000_000.0
+    out_cost = (event.output_tokens * out_rate) / 1_000_000.0
     total = in_cost + cache_read_cost + cache_write_cost + out_cost
-    savings = max(0.0, event.cache_read_tokens * (p.input_per_m - p.cache_read_per_m) / 1_000_000.0)
+    savings = max(0.0, event.cache_read_tokens * (in_rate - cr_rate) / 1_000_000.0)
     return CostBreakdown(
         input_cost=in_cost,
         cache_read_cost=cache_read_cost,
